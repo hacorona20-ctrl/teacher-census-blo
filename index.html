@@ -1,1 +1,413 @@
 
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>शिक्षक जनगणना एवं BLO ड्यूटी फॉर्म</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:#f1f5f9;color:#172033;font-family:Arial,"Noto Sans Devanagari",sans-serif}
+.wrap{max-width:900px;margin:auto}
+.head,.card{background:white;border-radius:14px;padding:18px;margin-bottom:14px;box-shadow:0 2px 10px #15284b12}
+h1{font-size:22px;color:#173b68;margin:0 0 8px}
+h2{font-size:19px;margin:0 0 12px}
+h3{font-size:17px;color:#173b68;margin:0 0 10px}
+label{display:block;font-weight:600;margin:12px 0 6px}
+select,input{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:8px;font-size:16px;background:white}
+.teacher{border:1px solid #dbe3ef;border-radius:12px;padding:14px;margin:12px 0;background:#fbfdff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.sub{background:#f1f5f9;padding:10px;border-radius:9px;margin-top:8px}
+.muted{font-size:13px;color:#64748b}
+.hidden{display:none!important}
+button{border:0;border-radius:9px;padding:14px;background:#1764ad;color:white;font-size:17px;font-weight:bold;width:100%;cursor:pointer}
+button:disabled{opacity:.55}
+.status{padding:12px;border-radius:8px;margin:12px 0;display:none;white-space:pre-wrap}
+.error{display:block;background:#fee2e2;color:#991b1b}
+.ok{display:block;background:#dcfce7;color:#166534}
+@media(max-width:520px){body{padding:8px}.head,.card{padding:14px}h1{font-size:19px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="head">
+<h1>शिक्षक जनगणना एवं BLO ड्यूटी सूचना फॉर्म</h1>
+<div class="muted">विद्यालय चुनें और उस विद्यालय के प्रत्येक शिक्षक का विवरण पूरा भरें।</div>
+</div>
+
+<div class="card">
+<label for="school">विद्यालय का नाम चुनें *</label>
+<select id="school">
+<option value="">विद्यालय का नाम चुनें</option>
+</select>
+<div id="loading" class="muted">विद्यालय सूची लोड हो रही है...</div>
+</div>
+
+<div id="teacherArea" class="card hidden">
+<h2>शिक्षक विवरण</h2>
+<div id="teacherList"></div>
+
+<label for="remaining">विद्यालय में कितने ऐसे शिक्षामित्र / अनुदेशक शेष बचे हैं जिनकी ड्यूटी जनगणना / BLO में नहीं लगी है? *</label>
+<input id="remaining" type="number" min="0" step="1" inputmode="numeric" placeholder="केवल संख्या भरें">
+<div class="muted">यदि कोई नहीं है तो 0 भरें।</div>
+
+<div id="message" class="status"></div>
+<button id="submit" type="button">सभी विवरण Submit करें</button>
+</div>
+
+</div>
+
+<script>
+const API_URL = 'https://script.google.com/macros/s/AKfycbzLhkV2Y5InAMpIP-bIB7cdq3qkMAeP99pF8__4xaQbAhF6QlWp1HGFluGtbBoMNRWjmA/exec';
+
+const RETIRED = 'विद्यालय से सेवानिवृत्त/ट्रांसफर/मृत्यु';
+const STATUSES = ['हाँ','नहीं',RETIRED];
+
+const schoolSelect = document.getElementById('school');
+const teacherArea = document.getElementById('teacherArea');
+const teacherList = document.getElementById('teacherList');
+const submitBtn = document.getElementById('submit');
+
+let currentTeachers = [];
+let callbackCounter = 0;
+
+function apiRead(params) {
+  return new Promise((resolve,reject)=>{
+    const callback = 'teacherCallback' + (++callbackCounter);
+    const script = document.createElement('script');
+    let finished = false;
+
+    const cleanup = () => {
+      delete window[callback];
+      script.remove();
+    };
+
+    const timer = setTimeout(()=>{
+      if(finished) return;
+      finished = true;
+      cleanup();
+      reject(new Error('सर्वर से उत्तर नहीं मिला। कृपया दोबारा प्रयास करें।'));
+    },30000);
+
+    window[callback] = data => {
+      if(finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cleanup();
+      if(!data.success) reject(new Error(data.error || 'API Error'));
+      else resolve(data);
+    };
+
+    const query = new URLSearchParams({...params,callback}).toString();
+    script.src = API_URL + '?' + query;
+    script.onerror = () => {
+      if(finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(new Error('Google Sheet से कनेक्शन नहीं हो पाया।'));
+    };
+    document.body.appendChild(script);
+  });
+}
+
+function el(tag,attrs={},text='') {
+  const n = document.createElement(tag);
+  Object.entries(attrs).forEach(([k,v])=>{
+    if(k==='class') n.className=v;
+    else if(k==='value') n.value=v;
+    else n.setAttribute(k,v);
+  });
+  if(text) n.textContent=text;
+  return n;
+}
+
+function addOptions(sel,items,placeholder) {
+  sel.appendChild(new Option(placeholder,''));
+  items.forEach(x=>sel.appendChild(new Option(x,x)));
+}
+
+function makeQuestion(title,options,key,detailKey,detailOptions,detailLabel,otherKey,otherPlaceholder) {
+  const box = el('div',{class:'sub'});
+  box.appendChild(el('label',{},title));
+
+  const sel = el('select',{'data-key':key});
+  addOptions(sel,options,'चुनें');
+  box.appendChild(sel);
+
+  const detail = el('div',{class:'hidden'});
+  const detailSelect = el('select',{'data-key':detailKey});
+  addOptions(detailSelect,detailOptions,detailLabel);
+  detail.appendChild(detailSelect);
+
+  const other = el('input',{
+    type:'text',
+    'data-key':otherKey,
+    placeholder:otherPlaceholder,
+    class:'hidden'
+  });
+  detail.appendChild(other);
+
+  detailSelect.addEventListener('change',()=>{
+    other.classList.toggle('hidden',detailSelect.value!=='अन्य');
+    if(detailSelect.value!=='अन्य') other.value='';
+  });
+
+  sel.addEventListener('change',()=>{
+    detail.classList.toggle('hidden',sel.value!=='हाँ');
+    if(sel.value!=='हाँ'){
+      detailSelect.value='';
+      other.value='';
+      other.classList.add('hidden');
+    }
+  });
+
+  box.appendChild(detail);
+  return box;
+}
+
+function buildTeacherCard(name,index) {
+  const card = el('div',{class:'teacher'});
+  card.dataset.teacher = name;
+  card.appendChild(el('h3',{},(index+1)+'. '+name));
+
+  const grid = el('div',{class:'grid'});
+
+  grid.appendChild(makeQuestion(
+    '(अ) क्या इनकी जनगणना में ड्यूटी है?',
+    STATUSES,'censusStatus','censusLocation',
+    ['नगर निगम','बिथरी चैनपुर','अन्य'],
+    'ड्यूटी का स्थान चुनें','censusOther','अन्य स्थान लिखें'
+  ));
+
+  grid.appendChild(makeQuestion(
+    '(ब) क्या इनकी BLO में ड्यूटी है?',
+    STATUSES,'bloStatus','bloConstituency',
+    ['124-बरेली','123-बिथरी चैनपुर','120-भोजीपुरा','125-कैंट','अन्य'],
+    'विधानसभा क्षेत्र चुनें','bloOther','अन्य विधानसभा क्षेत्र लिखें'
+  ));
+
+  grid.appendChild(makeQuestion(
+    '(स) क्या ये किसी अवकाश पर हैं?',
+    STATUSES,'leaveStatus','leaveType',
+    ['मातृत्व','मेडिकल','CCL','अन्य'],
+    'अवकाश का प्रकार चुनें','leaveOther','अन्य अवकाश लिखें'
+  ));
+
+  card.appendChild(grid);
+  return card;
+}
+
+function showMessage(msg,kind) {
+  const box = document.getElementById('message');
+  box.textContent = msg;
+  box.className = 'status ' + (kind==='ok'?'ok':'error');
+}
+
+function readTeacher(card) {
+  const get = k => card.querySelector('[data-key="'+k+'"]')?.value || '';
+  return {
+    name:card.dataset.teacher,
+    censusStatus:get('censusStatus'),
+    censusLocation:get('censusLocation'),
+    censusOther:get('censusOther'),
+    bloStatus:get('bloStatus'),
+    bloConstituency:get('bloConstituency'),
+    bloOther:get('bloOther'),
+    leaveStatus:get('leaveStatus'),
+    leaveType:get('leaveType'),
+    leaveOther:get('leaveOther')
+  };
+}
+
+function validate(records) {
+  for(const t of records) {
+    for(const [k,label] of [
+      ['censusStatus','जनगणना'],
+      ['bloStatus','BLO'],
+      ['leaveStatus','अवकाश']
+    ]) {
+      if(!STATUSES.includes(t[k]))
+        return t.name+' के लिए '+label+' का उत्तर चुनें।';
+    }
+
+    if(t.censusStatus==='हाँ' &&
+      (!t.censusLocation || (t.censusLocation==='अन्य'&&!t.censusOther.trim())))
+      return t.name+' के लिए जनगणना स्थान पूरा करें।';
+
+    if(t.bloStatus==='हाँ' &&
+      (!t.bloConstituency || (t.bloConstituency==='अन्य'&&!t.bloOther.trim())))
+      return t.name+' के लिए BLO क्षेत्र पूरा करें।';
+
+    if(t.leaveStatus==='हाँ' &&
+      (!t.leaveType || (t.leaveType==='अन्य'&&!t.leaveOther.trim())))
+      return t.name+' के लिए अवकाश का प्रकार पूरा करें।';
+  }
+  return '';
+}
+
+async function loadTeachers() {
+  const school = schoolSelect.value;
+  teacherList.innerHTML = '';
+  currentTeachers = [];
+  teacherArea.classList.add('hidden');
+  document.getElementById('message').className='status';
+
+  if(!school) return;
+
+  document.getElementById('loading').textContent='शिक्षक सूची लोड हो रही है...';
+  schoolSelect.disabled = true;
+
+  try {
+    const result = await apiRead({action:'teachers',school});
+    currentTeachers = result.teachers || [];
+
+    if(!currentTeachers.length) {
+      document.getElementById('loading').textContent='इस विद्यालय के शिक्षक नहीं मिले।';
+      return;
+    }
+
+    currentTeachers.forEach((name,i)=>{
+      teacherList.appendChild(buildTeacherCard(name,i));
+    });
+
+    document.getElementById('loading').textContent='कुल शिक्षक: '+currentTeachers.length;
+    document.getElementById('remaining').value='';
+    teacherArea.classList.remove('hidden');
+
+  } catch(err) {
+    document.getElementById('loading').textContent=err.message;
+  } finally {
+    schoolSelect.disabled = false;
+  }
+}
+
+function sendSubmission(payload) {
+  return new Promise((resolve,reject)=>{
+    const iframe = document.createElement('iframe');
+    const frameName = 'submitFrame' + Date.now();
+    iframe.name = frameName;
+    iframe.style.display = 'none';
+    document.body.appendChild(iframe);
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = API_URL;
+    form.target = frameName;
+    form.style.display = 'none';
+
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = 'payload';
+    field.value = JSON.stringify(payload);
+    form.appendChild(field);
+    document.body.appendChild(form);
+
+    let finished = false;
+
+    function cleanup() {
+      window.removeEventListener('message',listener);
+      form.remove();
+      iframe.remove();
+    }
+
+    function listener(event) {
+      if(event.source !== iframe.contentWindow) return;
+      const data = event.data;
+      if(!data || !['TEACHER_FORM_SUCCESS','TEACHER_FORM_ERROR'].includes(data.type)) return;
+      if(finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cleanup();
+
+      if(data.type==='TEACHER_FORM_SUCCESS') resolve(data.result);
+      else reject(new Error(data.error || 'डेटा जमा नहीं हो पाया।'));
+    }
+
+    window.addEventListener('message',listener);
+
+    const timer = setTimeout(()=>{
+      if(finished) return;
+      finished = true;
+      cleanup();
+      reject(new Error('सर्वर से पुष्टि नहीं मिली। कृपया Google Sheet में जाँच करें कि डेटा जमा हुआ है या नहीं। दोबारा Submit करने से पहले जाँच जरूर करें।'));
+    },45000);
+
+    form.submit();
+  });
+}
+
+async function submitForm() {
+  const school = schoolSelect.value;
+  if(!school) {
+    showMessage('कृपया विद्यालय चुनें।');
+    return;
+  }
+
+  const records = [...document.querySelectorAll('.teacher')].map(readTeacher);
+  if(records.length!==currentTeachers.length) {
+    showMessage('शिक्षक सूची अधूरी है। कृपया विद्यालय दोबारा चुनें।');
+    return;
+  }
+
+  const error = validate(records);
+  if(error) {
+    showMessage(error);
+    return;
+  }
+
+  const raw = document.getElementById('remaining').value;
+  if(raw==='' || !Number.isInteger(Number(raw)) || Number(raw)<0) {
+    showMessage('कृपया शेष शिक्षामित्र/अनुदेशक की सही संख्या भरें।');
+    return;
+  }
+
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'डेटा Submit हो रहा है...';
+
+  try {
+    const result = await sendSubmission({
+      school:school,
+      teachers:records,
+      remainingShikshamitra:raw
+    });
+
+    showMessage(
+      'सफलतापूर्वक जमा हुआ। कुल '+result.teacherCount+
+      ' शिक्षकों का डेटा Google Sheet में सुरक्षित कर दिया गया।',
+      'ok'
+    );
+
+    teacherArea.classList.add('hidden');
+    schoolSelect.value='';
+    document.getElementById('remaining').value='';
+    document.getElementById('loading').textContent='अगले विद्यालय के लिए विद्यालय चुनें।';
+
+  } catch(err) {
+    showMessage(err.message);
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'सभी विवरण Submit करें';
+  }
+}
+
+schoolSelect.addEventListener('change',loadTeachers);
+submitBtn.addEventListener('click',submitForm);
+
+async function loadSchools() {
+  try {
+    const result = await apiRead({action:'schools'});
+    const schools = result.schools || [];
+    schools.forEach(s=>schoolSelect.appendChild(new Option(s,s)));
+    document.getElementById('loading').textContent='कुल विद्यालय: '+schools.length;
+  } catch(err) {
+    document.getElementById('loading').textContent=err.message;
+  }
+}
+
+loadSchools();
+</script>
+</body>
+</html>
+
